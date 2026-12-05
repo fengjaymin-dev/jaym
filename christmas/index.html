@@ -195,4 +195,5 @@ $('hand').onclick=startCamera;addEventListener('pagehide',()=>{stopCamera()});
 if(readonly){$('manage').hidden=true;$('exportBtn').hidden=true;}
 rebuildPhotos();if(hasCloudLink){note('正在读取分享照片…');fetchCloudShare(location.hash).then(list=>{photos=list;rebuildPhotos();note('已加载 '+list.length+' 张照片，散开星光即可查看。');}).catch(()=>note('短链接无效、已失效或存储服务暂不可用，请联系发送者。'));}else if(hasLongLink&&!decoded)note('分享链接不完整或照片数据已损坏，请让发送者重新复制完整链接。');requestAnimationFrame(frame);
 </script>
+<script src="video.js"></script>
 </body></html>
