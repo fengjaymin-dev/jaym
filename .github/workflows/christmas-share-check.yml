@@ -1,58 +1,77 @@
-name: Publish interactive Christmas website to LivePage
+name: Test the published Christmas web page in a fresh browser
 on:
   push:
     paths:
       - '.github/workflows/christmas-share-check.yml'
 permissions: {}
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Publish actual creator with official anonymous API
+      - name: Test real public page and publish synthetic photo sample
         run: |
           python3 - <<'PY'
-          import urllib.request as u, urllib.parse as p, urllib.error, json, pathlib, tempfile, re, time
-          api='https://getlivepage.com/api/quick'
-          source='https://raw.githubusercontent.com/fengjaymin-dev/jaym/f01d59d27a60bdd0236b7a1c1c3d3b690db3bfb6/christmas/china.html'
-          with u.urlopen(source,timeout=20) as r: html=r.read().decode()
-          assert 'const MAX_PHOTOS=9' in html and 'id="embeddedPhotos">[]</script>' in html
-          def post(url,html=None,origin=None):
-              headers={}
-              if html is not None: headers['Content-Type']='text/html'
-              if origin:headers['Origin']=origin
-              q=u.Request(url,method='POST',headers=headers,data=html.encode() if html is not None else None)
-              with u.urlopen(q,timeout=30) as r:
-                  obj=json.loads(r.read())
-                  print('POST',r.status,'CORS',r.headers.get('Access-Control-Allow-Origin'),flush=True)
-                  return obj,r.headers.get('Access-Control-Allow-Origin')
-          def deploy(html,origin=None):
-              obj,cors=post(api+'?client=skill-livepage-site-launch',html,origin)
-              if not isinstance(obj.get('manage_url'),str):raise RuntimeError('Missing manage URL; response fields: '+','.join(obj.keys()))
-              id=p.urlparse(obj['manage_url']).path.rstrip('/').split('/')[-1]
-              if not re.fullmatch(r'[-A-Za-z0-9_]+',id):raise RuntimeError('Unexpected management ID')
-              if obj.get('preview_url'):
-                  with u.urlopen(p.urljoin(api,obj['preview_url']),timeout=20) as r: print('Preview reachable:',r.status,flush=True)
-              obj2,cors2=post(api+'/'+p.quote(id,safe='')+'/share',origin=origin)
-              if not isinstance(obj2.get('share_url'),str):raise RuntimeError('Missing public URL; response fields: '+','.join(obj2.keys()))
-              return p.urljoin(api,obj2['share_url']),cors,cors2
-          url,_,_=deploy(html)
-          with u.urlopen(url,timeout=20) as r: content=r.read().decode();print('Public HTTP:',r.status,'bytes',len(content),flush=True)
-          print('CREATOR_URL='+url,flush=True)
-          origin=p.urlsplit(url).scheme+'://'+p.urlsplit(url).netloc
+          import json, urllib.request as u, urllib.error, subprocess, shutil, time, re, urllib.parse
+          origin='http://127.0.0.1:9515'
+          driver=shutil.which('chromedriver')
+          if not driver: raise RuntimeError('ChromeDriver not installed')
+          proc=subprocess.Popen([driver,'--port=9515'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          sid=None
+          def req(method,path,data=None):
+              q=u.Request(origin+path,method=method,headers={'Content-Type':'application/json'},data=None if data is None else json.dumps(data).encode())
+              try:
+                  with u.urlopen(q,timeout=45) as r:return json.loads(r.read())['value']
+              except urllib.error.HTTPError as e: raise RuntimeError(e.read().decode()[:1200])
           try:
-              request=u.Request(api+'?client=skill-livepage-site-launch',method='OPTIONS',headers={'Origin':origin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'})
-              with u.urlopen(request,timeout=15) as r: print('PREFLIGHT',r.status,r.headers.get('Access-Control-Allow-Origin'),r.headers.get('Access-Control-Allow-Headers'),flush=True)
-              template=json.loads(re.search(r'^const VIEWER_TEMPLATE=(.*);$',html,re.M).group(1))
-              sample='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCoBWj/2Q=='
-              photos=['data:image/jpeg;base64,'+sample]*9
-              viewer=template.replace('id="embeddedPhotos">[]','id="embeddedPhotos">'+json.dumps(photos))
-              viewerurl,cors,cors2=deploy(viewer,origin)
-              with u.urlopen(viewerurl,timeout=20) as r: body=r.read().decode();print('Viewer HTTP',r.status,'bytes',len(body),flush=True)
-              print('TEST_VIEWER_URL='+viewerurl,flush=True)
-              print('CORS_OK='+str(origin=='https://getlivepage.com' or (cors in ('*',origin) and cors2 in ('*',origin))),flush=True)
-              if 'id="embeddedPhotos">' in body:
-                  embedded=json.loads(re.search(r'id="embeddedPhotos">(.+?)</script>',body,re.S).group(1))
-                  print('EMBEDDED_NINE_VERIFIED='+str(embedded==photos),flush=True)
-          except Exception as e:print('Additional test failed:',type(e).__name__,str(e)[:200],flush=True)
+              for _ in range(30):
+                  try:req('GET','/status');break
+                  except Exception:time.sleep(.2)
+              result=req('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=420,900']},'unhandledPromptBehavior':'accept'}}})
+              sid=result['sessionId']
+              def call(method,path,data=None):return req(method,'/session/'+sid+path,data)
+              def js(script,args=[]):return call('POST','/execute/sync',{'script':script,'args':args})
+              def load(link):call('POST','/url',{'url':link})
+              def locate():
+                  call('POST','/frame',{'id':None})
+                  for attempt in range(15):
+                      info=js('return {title:document.title,origin:location.origin,export:!!document.getElementById("exportBtn"),tree:!!document.querySelector("canvas"),frames:document.querySelectorAll("iframe").length}')
+                      if info['export'] and info['tree']:return info
+                      for i in range(info['frames']):
+                          try:
+                              call('POST','/frame',{'id':i})
+                              frame=js('return {title:document.title,origin:location.origin,export:!!document.getElementById("exportBtn"),tree:!!document.querySelector("canvas")}')
+                              if frame['export'] and frame['tree']:return frame
+                          except Exception:pass
+                          call('POST','/frame',{'id':None})
+                      time.sleep(.6)
+                  return info
+              load('https://getlivepage.com/s/cvM4frkTII1_')
+              info=locate();print('CREATOR_RENDER:',info,flush=True)
+              if not info['export'] or not info['tree']:raise RuntimeError('Interactive tree controls not found')
+              js('''photos=Array.from({length:9},(_,i)=>{const c=document.createElement("canvas");c.width=260;c.height=340;const g=c.getContext("2d");g.fillStyle="hsl("+(i*39)+",55%,35%)";g.fillRect(0,0,260,340);g.fillStyle="white";g.font="90px sans-serif";g.fillText(String(i+1),100,185);return c.toDataURL("image/jpeg",.8);});rebuildPhotos();setReady();window.confirm=()=>true;document.getElementById("exportBtn").click();''')
+              result=None
+              for _ in range(30):
+                  result=js('return {text:document.getElementById("shareInfo").textContent,url:document.getElementById("shareText").value,save:!document.getElementById("savePage").disabled}')
+                  if result['url'] or '未成功' in result['text']:break
+                  time.sleep(1)
+              print('SHARE_RESULT:',result,flush=True)
+              link=result.get('url')
+              if not link:raise RuntimeError('Automatic publishing failed; HTML file fallback ready: '+str(result.get('save')))
+              load(link)
+              info=locate();print('RECIPIENT_RENDER:',info,flush=True)
+              if not info['tree']:raise RuntimeError('No interactive recipient tree')
+              count=js('return photos.length')
+              assert count==9,count
+              print('ALL_NINE_PHOTOS_PRESENT='+str(count),flush=True)
+              js('setReady();setScatter(true);')
+              time.sleep(1.5)
+              count=js('return Array.from(document.querySelector("#photos").children).filter(e=>parseFloat(getComputedStyle(e).opacity)>0).length')
+              print('VISIBLE_SCATTERED_PHOTOS='+str(count),flush=True)
+              print('TEST_RECIPIENT_URL='+link,flush=True)
+          finally:
+              if sid:
+                  try:req('DELETE','/session/'+sid)
+                  except Exception:pass
+              proc.terminate()
           PY
