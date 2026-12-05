@@ -1,4 +1,4 @@
-name: Test temporary EdgeOne photo page
+name: Verify local Christmas video export
 on:
   push:
     paths:
@@ -7,54 +7,64 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 4
     steps:
-      - name: Test deployment and browser cross-origin support
+      - name: Record actual published webpage with nine synthetic photos
         run: |
           python3 - <<'PY'
-          import urllib.request as u, json, os, base64
-          from urllib.parse import urlparse
-          url='https://mcp-on-edge.edgeone.site/mcp-server'
+          import json, urllib.request, subprocess, tempfile, pathlib, time, shutil, os
+          base='http://127.0.0.1:9515'
+          driver=shutil.which('chromedriver')
+          if not driver: raise RuntimeError('ChromeDriver not installed')
+          tmp=tempfile.mkdtemp()
+          proc=subprocess.Popen([driver,'--port=9515'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          def call(method,path,data=None):
+              body=None if data is None else json.dumps(data).encode()
+              req=urllib.request.Request(base+path,data=body,method=method,headers={'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=35) as r: return json.loads(r.read())['value']
           sid=None
-          protocol='2025-03-26'
-          def call(method,params=None,id=None,origin=None):
-              global sid,protocol
-              msg={'jsonrpc':'2.0','method':method}
-              if params is not None: msg['params']=params
-              if id is not None: msg['id']=id
-              h={'Content-Type':'application/json','Accept':'application/json, text/event-stream','MCP-Protocol-Version':protocol}
-              if origin: h['Origin']=origin
-              if sid: h['Mcp-Session-Id']=sid
-              q=u.Request(url,data=json.dumps(msg).encode(),headers=h,method='POST')
-              with u.urlopen(q,timeout=25) as r:
-                  sid=r.headers.get('Mcp-Session-Id') or sid
-                  print(method,r.status,'CORS:',r.headers.get('Access-Control-Allow-Origin'),'expose:',r.headers.get('Access-Control-Expose-Headers'),'session:',bool(sid),flush=True)
-                  if id is None: return {}
-                  if 'text/event-stream' in r.headers.get('Content-Type',''):
-                      for line in r:
-                          if line.startswith(b'data:'):
-                              v=json.loads(line[5:].strip())
-                              if v.get('id')==id: return v
-                  return json.loads(r.read())
-          init=call('initialize',{'protocolVersion':protocol,'capabilities':{},'clientInfo':{'name':'christmas-preview','version':'1.0'}},1)
-          protocol=init['result']['protocolVersion']
-          call('notifications/initialized')
-          payload=base64.b64encode(os.urandom(100000)).decode()
-          html='<!doctype html><meta charset="utf-8"><title>Christmas connectivity test</title><p>Temporary preview test</p><!--'+payload+'-->'
-          result=call('tools/call',{'name':'deploy-html','arguments':{'value':html}},2)
-          print('Deploy result:',json.dumps(result,ensure_ascii=False),flush=True)
-          import re
-          urls=re.findall(r'https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9_./-]*)?',json.dumps(result))
-          for link in urls[:3]:
-              try:
-                  with u.urlopen(link,timeout=15) as resp:
-                      body=resp.read().decode()
-                      print('Preview',link,resp.status,'exact HTML:',body==html,'bytes:',len(body),flush=True)
-                  origin='https://'+urlparse(link).netloc
-                  q=u.Request(url,method='OPTIONS',headers={'Origin':origin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type,mcp-protocol-version,mcp-session-id'})
-                  with u.urlopen(q,timeout=15) as resp:
-                      print('Preflight',resp.status,'CORS:',resp.headers.get('Access-Control-Allow-Origin'),'Methods:',resp.headers.get('Access-Control-Allow-Methods'),'Headers:',resp.headers.get('Access-Control-Allow-Headers'),flush=True)
-                  sid=None
-                  call('initialize',{'protocolVersion':protocol,'capabilities':{},'clientInfo':{'name':'christmas-browser','version':'1.0'}},3,origin)
-              except Exception as e: print(type(e).__name__,str(e),flush=True)
+          try:
+              for _ in range(30):
+                  try: call('GET','/status');break
+                  except Exception: time.sleep(.2)
+              options={'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=420,900','--disable-background-timer-throttling','--disable-renderer-backgrounding'],'prefs':{'download.default_directory':tmp,'download.prompt_for_download':False}}
+              result=call('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':options}}})
+              sid=result['sessionId']
+              def js(script,args=[]): return call('POST','/session/'+sid+'/execute/sync',{'script':script,'args':args})
+              page='https://rawcdn.githack.com/fengjaymin-dev/jaym/80a2b27867ccfc95b2af88e2f7fdb47fd6dbf4b6/christmas/index.html'
+              call('POST','/session/'+sid+'/url',{'url':page})
+              print('Page:',js('return {title:document.title,button:!!document.getElementById("videoExport"),formats:["video/mp4","video/webm"].map(x=>MediaRecorder.isTypeSupported(x))}'),flush=True)
+              for _ in range(30):
+                  if js('return !!document.getElementById("videoExport")'):break
+                  time.sleep(.3)
+              js('''
+                  photos=Array.from({length:9},(_,i)=>{let c=document.createElement("canvas");c.width=360;c.height=480;let g=c.getContext("2d");g.fillStyle="hsl("+(i*39)+",55%,35%)";g.fillRect(0,0,360,480);g.fillStyle="white";g.font="96px sans-serif";g.fillText(String(i+1),140,250);return c.toDataURL("image/jpeg",.85);});rebuildPhotos();setReady();document.getElementById("videoExport").click();
+              ''')
+              for i in range(120):
+                  result=js('return {status:document.getElementById("videoStatus").textContent,done:!document.getElementById("videoSave").disabled,progress:document.getElementById("videoProgress").value}')
+                  if i%10==0 or result['done']:print(result,flush=True)
+                  if result['done']:break
+                  if '失败' in result['status'] or '不支持' in result['status']:raise RuntimeError(result['status'])
+                  time.sleep(.6)
+              if not result['done']:raise RuntimeError('Video export not completed')
+              js('document.getElementById("videoSave").click()')
+              for _ in range(40):
+                  files=list(pathlib.Path(tmp).glob('Pink-Christmas.*'))
+                  files=[p for p in files if p.suffix in ('.mp4','.webm') and p.stat().st_size>10000]
+                  if files:break
+                  time.sleep(.25)
+              if not files:raise RuntimeError('No recorded video file')
+              file=files[0]
+              print('Recorded file:',file.name,file.stat().st_size,'bytes',flush=True)
+              meta=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_format','-show_streams','-of','json',str(file)]))
+              st=next(s for s in meta['streams'] if s['codec_type']=='video')
+              duration=float(meta['format'].get('duration') or st.get('duration') or 0)
+              print('Video:',st['codec_name'],st['width'],st['height'],'duration',duration,flush=True)
+              if duration<36 or duration>50:raise RuntimeError('Unexpected video duration')
+              print('TEST PASSED: actual video export',flush=True)
+          finally:
+              if sid:
+                  try: call('DELETE','/session/'+sid)
+                  except Exception:pass
+              proc.terminate()
           PY
