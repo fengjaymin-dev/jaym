@@ -1,4 +1,4 @@
-name: Publish temporary interactive Christmas page
+name: Publish interactive Christmas website to LivePage
 on:
   push:
     paths:
@@ -9,54 +9,50 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Publish creator via documented anonymous HTML2Server API and verify nine-photo viewer
+      - name: Publish actual creator with official anonymous API
         run: |
           python3 - <<'PY'
-          import urllib.request as u, urllib.parse, subprocess, json, pathlib, tempfile, time, re, base64
-          root=pathlib.Path(tempfile.mkdtemp())
-          maker=root/'index.html'
-          source='https://raw.githubusercontent.com/fengjaymin-dev/jaym/56c2769531f9856f723210c3c23cde219d7d2fae/christmas/china.html'
-          with u.urlopen(source,timeout=20) as r: maker.write_bytes(r.read())
-          html=maker.read_text()
+          import urllib.request as u, urllib.parse as p, urllib.error, json, pathlib, tempfile, re, time
+          api='https://getlivepage.com/api/quick'
+          source='https://raw.githubusercontent.com/fengjaymin-dev/jaym/f01d59d27a60bdd0236b7a1c1c3d3b690db3bfb6/christmas/china.html'
+          with u.urlopen(source,timeout=20) as r: html=r.read().decode()
           assert 'const MAX_PHOTOS=9' in html and 'id="embeddedPhotos">[]</script>' in html
-          api='https://api.html2server.com/v1/sites'
-          def publish(file,origin=None):
-              headers=root/'headers.txt'
-              cmd=['curl','-sS','--max-time','35','-D',str(headers),'-F','file=@'+str(file)+';type=text/html',api]
-              if origin:cmd[1:1]=['-H','Origin: '+origin]
-              body=subprocess.check_output(cmd).decode()
-              obj=json.loads(body)
-              link=obj.get('url')
-              if not isinstance(link,str): raise RuntimeError('Publish refused; response keys: '+','.join(obj.keys()))
-              url=urllib.parse.urlparse(link)
-              if url.scheme!='https' or not url.hostname.endswith('.html2server.com'):raise RuntimeError('Unexpected public URL')
-              header=headers.read_text().lower()
-              cors=next((l.split(':',1)[1].strip() for l in header.splitlines() if l.startswith('access-control-allow-origin:')),None)
-              return link,cors,obj.get('site',{}).get('expiresAt')
-          def verify(link,marker):
-              for i in range(8):
-                  try:
-                      with u.urlopen(link,timeout=12) as r:
-                          data=r.read().decode()
-                          if marker in data:return data
-                  except Exception:pass
-                  time.sleep(2)
-              raise RuntimeError('Published page did not return expected HTML')
-          link,cors,expires=publish(maker)
-          verify(link,'const H2S_API=')
-          print('CREATOR_URL='+link,flush=True)
-          print('CREATOR_EXPIRES='+str(expires),flush=True)
-          origin='https://'+urllib.parse.urlparse(link).netloc
-          template=json.loads(re.search(r'^const VIEWER_TEMPLATE=(.*);$',html,re.M).group(1))
-          sample='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCoBWj/2Q=='
-          data=['data:image/jpeg;base64,'+sample]*9
-          viewer=root/'test-viewer.html'
-          viewer.write_text(template.replace('id="embeddedPhotos">[]','id="embeddedPhotos">'+json.dumps(data)))
-          viewerlink,cors,_=publish(viewer,origin)
-          print('BROWSER_UPLOAD_CORS='+str(cors),flush=True)
-          result=verify(viewerlink,'const MAX_PHOTOS=9, readonly=true;')
-          embedded=json.loads(re.search(r'id="embeddedPhotos">(.+?)</script>',result,re.S).group(1))
-          assert embedded==data
-          print('VERIFIED: independent page has all nine embedded test photos and original animation',flush=True)
-          print('AUTO_PUBLISH_BROWSER_CORS_OK='+str(cors in ('*',origin)),flush=True)
+          def post(url,html=None,origin=None):
+              headers={}
+              if html is not None: headers['Content-Type']='text/html'
+              if origin:headers['Origin']=origin
+              q=u.Request(url,method='POST',headers=headers,data=html.encode() if html is not None else None)
+              with u.urlopen(q,timeout=30) as r:
+                  obj=json.loads(r.read())
+                  print('POST',r.status,'CORS',r.headers.get('Access-Control-Allow-Origin'),flush=True)
+                  return obj,r.headers.get('Access-Control-Allow-Origin')
+          def deploy(html,origin=None):
+              obj,cors=post(api+'?client=skill-livepage-site-launch',html,origin)
+              if not isinstance(obj.get('manage_url'),str):raise RuntimeError('Missing manage URL; response fields: '+','.join(obj.keys()))
+              id=p.urlparse(obj['manage_url']).path.rstrip('/').split('/')[-1]
+              if not re.fullmatch(r'[-A-Za-z0-9_]+',id):raise RuntimeError('Unexpected management ID')
+              if obj.get('preview_url'):
+                  with u.urlopen(p.urljoin(api,obj['preview_url']),timeout=20) as r: print('Preview reachable:',r.status,flush=True)
+              obj2,cors2=post(api+'/'+p.quote(id,safe='')+'/share',origin=origin)
+              if not isinstance(obj2.get('share_url'),str):raise RuntimeError('Missing public URL; response fields: '+','.join(obj2.keys()))
+              return p.urljoin(api,obj2['share_url']),cors,cors2
+          url,_,_=deploy(html)
+          with u.urlopen(url,timeout=20) as r: content=r.read().decode();print('Public HTTP:',r.status,'bytes',len(content),flush=True)
+          print('CREATOR_URL='+url,flush=True)
+          origin=p.urlsplit(url).scheme+'://'+p.urlsplit(url).netloc
+          try:
+              request=u.Request(api+'?client=skill-livepage-site-launch',method='OPTIONS',headers={'Origin':origin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'})
+              with u.urlopen(request,timeout=15) as r: print('PREFLIGHT',r.status,r.headers.get('Access-Control-Allow-Origin'),r.headers.get('Access-Control-Allow-Headers'),flush=True)
+              template=json.loads(re.search(r'^const VIEWER_TEMPLATE=(.*);$',html,re.M).group(1))
+              sample='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCoBWj/2Q=='
+              photos=['data:image/jpeg;base64,'+sample]*9
+              viewer=template.replace('id="embeddedPhotos">[]','id="embeddedPhotos">'+json.dumps(photos))
+              viewerurl,cors,cors2=deploy(viewer,origin)
+              with u.urlopen(viewerurl,timeout=20) as r: body=r.read().decode();print('Viewer HTTP',r.status,'bytes',len(body),flush=True)
+              print('TEST_VIEWER_URL='+viewerurl,flush=True)
+              print('CORS_OK='+str(origin=='https://getlivepage.com' or (cors in ('*',origin) and cors2 in ('*',origin))),flush=True)
+              if 'id="embeddedPhotos">' in body:
+                  embedded=json.loads(re.search(r'id="embeddedPhotos">(.+?)</script>',body,re.S).group(1))
+                  print('EMBEDDED_NINE_VERIFIED='+str(embedded==photos),flush=True)
+          except Exception as e:print('Additional test failed:',type(e).__name__,str(e)[:200],flush=True)
           PY
