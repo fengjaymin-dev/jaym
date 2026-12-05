@@ -1,4 +1,4 @@
-name: Christmas share connectivity check
+name: Christmas photo link end-to-end check
 on:
   push:
     paths:
@@ -9,39 +9,45 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Verify documented paste storage with synthetic payload
+      - name: Test actual sharing functions with nine synthetic JPEGs
         shell: bash
         run: |
-          python3 - <<'PY'
-          import urllib.request, urllib.error, json, base64, os, concurrent.futures
-          origin='https://rawcdn.githack.com'
-          payload=json.dumps({'v':1,'iv':'synthetic','ct':base64.urlsafe_b64encode(os.urandom(160000)).decode()})
-          def test(provider):
-              base='https://api.paste.gg/v1/pastes' if provider=='gg' else 'https://paste.myst.rs/api/v2/paste'
-              def req(method,url,body=None,extra=None):
-                  h={'Origin':origin,'Accept':'application/json'}
-                  h.update(extra or {})
-                  q=urllib.request.Request(url,data=body,headers=h,method=method)
-                  with urllib.request.urlopen(q,timeout=12) as r:
-                      cors=r.headers.get('Access-Control-Allow-Origin')
-                      print(provider,method,r.status,'CORS:',cors,'Methods:',r.headers.get('Access-Control-Allow-Methods'),'Headers:',r.headers.get('Access-Control-Allow-Headers'),flush=True)
-                      if method!='DELETE' and cors not in ('*',origin): raise RuntimeError('No usable browser CORS permission')
-                      return json.loads(r.read()) if r.headers.get('Content-Type','').startswith('application/json') else None
-              try:
-                  req('OPTIONS',base,extra={'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'})
-                  if provider=='gg':
-                      body={'name':'Connectivity test','visibility':'unlisted','files':[{'name':'data.json','content':{'format':'text','value':payload}}]}
-                  else:
-                      body={'title':'Connectivity test','expiresIn':'1h','pasties':[{'title':'data.json','language':'JSON','code':payload}]}
-                  saved=req('POST',base,json.dumps(body).encode(),{'Content-Type':'application/json'})
-                  result=saved['result'] if provider=='gg' else saved
-                  u=base+'/'+(result['id'] if provider=='gg' else result['_id'])
-                  try:
-                      got=req('GET',u+('?full=true' if provider=='gg' else ''))
-                      value=got['result']['files'][0]['content']['value'] if provider=='gg' else got['pasties'][0]['code']
-                      print(provider,'Round trip:',value==payload,'payload bytes:',len(payload),flush=True)
-                  finally:
-                      if provider=='gg' and result.get('deletion_key'): req('DELETE',u,extra={'Authorization':'Key '+result['deletion_key']})
-              except Exception as e: print(provider,type(e).__name__,str(e),flush=True)
-          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex: list(ex.map(test,['gg','myst']))
-          PY
+          node --input-type=module <<'JS'
+          import {webcrypto, randomBytes} from 'node:crypto';
+          const base='https://rawcdn.githack.com/fengjaymin-dev/jaym/aef1c0971ae5981c23e0744cddc649ad2baf117a/christmas/index.html';
+          let src;
+          try {
+            const res=await fetch(base,{signal:AbortSignal.timeout(15000)});
+            if(!res.ok)throw Error('HTTP '+res.status);
+            src=await res.text();
+            if(!src.includes('async function createCloudShare'))throw Error('unexpected page');
+            console.log('Public page: OK');
+          } catch(e) {
+            console.log('Public page: unavailable in test environment',e.message);
+            const res=await fetch('https://raw.githubusercontent.com/fengjaymin-dev/jaym/aef1c0971ae5981c23e0744cddc649ad2baf117a/christmas/index.html',{signal:AbortSignal.timeout(15000)});
+            if(!res.ok)throw Error('source HTTP '+res.status);
+            src=await res.text();
+          }
+          const begin=src.indexOf('const MAX_PHOTOS=9'), end=src.indexOf('let embedded=[];',begin);
+          if(begin<0||end<begin)throw Error('share functions missing');
+          const helpers=src.slice(begin,end);
+          new Function(src.match(/<script>\n([\s\S]*?)<\/script>/)[1]);
+          const sample=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCoBWj/2Q==','base64');
+          const list=Array.from({length:9},()=>{const bytes=randomBytes(12000), marker=Buffer.alloc(4);marker[0]=255;marker[1]=254;marker.writeUInt16BE(bytes.length+2,2);return 'data:image/jpeg;base64,'+Buffer.concat([sample.subarray(0,2),marker,bytes,sample.subarray(2)]).toString('base64');});
+          const checkedFetch=async(url,opts={})=>{
+            const headers=new Headers(opts.headers);headers.set('Origin','https://rawcdn.githack.com');
+            if(opts.method==='POST'){
+              const pre=await fetch(url,{method:'OPTIONS',headers:{Origin:'https://rawcdn.githack.com','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'},signal:AbortSignal.timeout(12000)});
+              if(!pre.ok||!['*','https://rawcdn.githack.com'].includes(pre.headers.get('access-control-allow-origin')))throw Error('preflight failed');
+              const obj=JSON.parse(opts.body);obj.expiresIn='1h';opts={...opts,body:JSON.stringify(obj)};
+            }
+            const res=await fetch(url,{...opts,headers});
+            if(!['*','https://rawcdn.githack.com'].includes(res.headers.get('access-control-allow-origin')))throw Error('CORS failed');
+            console.log(opts.method||'GET',res.status);
+            return res;
+          };
+          const test=new Function('fetch','crypto','location','list','return (async()=>{'+helpers+'\nconst url=await createCloudShare(list);const recovered=await fetchCloudShare(new URL(url).hash);if(JSON.stringify(list)!==JSON.stringify(recovered))throw Error("Photo mismatch");return {count:recovered.length,length:url.length,encrypted:true};})()');
+          const result=await test(checkedFetch,webcrypto,{href:base},list);
+          if(result.count!==9||result.length>220)throw Error('Unexpected result');
+          console.log('TEST PASSED',JSON.stringify(result));
+          JS
