@@ -1,4 +1,4 @@
-name: Check EdgeOne public HTML preview service
+name: Test temporary EdgeOne photo page
 on:
   push:
     paths:
@@ -9,38 +9,52 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Read official public deployment tool schema
-        shell: bash
+      - name: Test deployment and browser cross-origin support
         run: |
           python3 - <<'PY'
-          import urllib.request, urllib.error, json
+          import urllib.request as u, json, os, base64
+          from urllib.parse import urlparse
           url='https://mcp-on-edge.edgeone.site/mcp-server'
           sid=None
           protocol='2025-03-26'
-          def call(method,params=None,id=None):
+          def call(method,params=None,id=None,origin=None):
               global sid,protocol
               msg={'jsonrpc':'2.0','method':method}
               if params is not None: msg['params']=params
               if id is not None: msg['id']=id
               h={'Content-Type':'application/json','Accept':'application/json, text/event-stream','MCP-Protocol-Version':protocol}
+              if origin: h['Origin']=origin
               if sid: h['Mcp-Session-Id']=sid
-              req=urllib.request.Request(url,data=json.dumps(msg).encode(),headers=h,method='POST')
-              with urllib.request.urlopen(req,timeout=20) as res:
-                  sid=res.headers.get('Mcp-Session-Id') or sid
-                  print(method,res.status,flush=True)
+              q=u.Request(url,data=json.dumps(msg).encode(),headers=h,method='POST')
+              with u.urlopen(q,timeout=25) as r:
+                  sid=r.headers.get('Mcp-Session-Id') or sid
+                  print(method,r.status,'CORS:',r.headers.get('Access-Control-Allow-Origin'),'expose:',r.headers.get('Access-Control-Expose-Headers'),'session:',bool(sid),flush=True)
                   if id is None: return {}
-                  if 'text/event-stream' in res.headers.get('Content-Type',''):
-                      for line in res:
+                  if 'text/event-stream' in r.headers.get('Content-Type',''):
+                      for line in r:
                           if line.startswith(b'data:'):
-                              obj=json.loads(line[5:].strip())
-                              if obj.get('id')==id: return obj
-                  return json.loads(res.read())
-          try:
-              init=call('initialize',{'protocolVersion':protocol,'capabilities':{},'clientInfo':{'name':'christmas-preview','version':'1.0'}},1)
-              print('Initialize:',json.dumps(init,ensure_ascii=False),flush=True)
-              if 'result' not in init: raise RuntimeError('Initialize failed')
-              protocol=init['result'].get('protocolVersion',protocol)
-              call('notifications/initialized')
-              print('Tools:',json.dumps(call('tools/list',{},2),ensure_ascii=False),flush=True)
-          except Exception as e: print(type(e).__name__,str(e),flush=True);raise
+                              v=json.loads(line[5:].strip())
+                              if v.get('id')==id: return v
+                  return json.loads(r.read())
+          init=call('initialize',{'protocolVersion':protocol,'capabilities':{},'clientInfo':{'name':'christmas-preview','version':'1.0'}},1)
+          protocol=init['result']['protocolVersion']
+          call('notifications/initialized')
+          payload=base64.b64encode(os.urandom(100000)).decode()
+          html='<!doctype html><meta charset="utf-8"><title>Christmas connectivity test</title><p>Temporary preview test</p><!--'+payload+'-->'
+          result=call('tools/call',{'name':'deploy-html','arguments':{'value':html}},2)
+          print('Deploy result:',json.dumps(result,ensure_ascii=False),flush=True)
+          import re
+          urls=re.findall(r'https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9_./-]*)?',json.dumps(result))
+          for link in urls[:3]:
+              try:
+                  with u.urlopen(link,timeout=15) as resp:
+                      body=resp.read().decode()
+                      print('Preview',link,resp.status,'exact HTML:',body==html,'bytes:',len(body),flush=True)
+                  origin='https://'+urlparse(link).netloc
+                  q=u.Request(url,method='OPTIONS',headers={'Origin':origin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type,mcp-protocol-version,mcp-session-id'})
+                  with u.urlopen(q,timeout=15) as resp:
+                      print('Preflight',resp.status,'CORS:',resp.headers.get('Access-Control-Allow-Origin'),'Methods:',resp.headers.get('Access-Control-Allow-Methods'),'Headers:',resp.headers.get('Access-Control-Allow-Headers'),flush=True)
+                  sid=None
+                  call('initialize',{'protocolVersion':protocol,'capabilities':{},'clientInfo':{'name':'christmas-browser','version':'1.0'}},3,origin)
+              except Exception as e: print(type(e).__name__,str(e),flush=True)
           PY
