@@ -1,76 +1,62 @@
-name: Verify local Christmas video export
+name: Publish temporary interactive Christmas page
 on:
   push:
     paths:
       - '.github/workflows/christmas-share-check.yml'
 permissions: {}
 jobs:
-  check:
+  publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 3
     steps:
-      - name: Record actual repository source locally with nine synthetic photos
+      - name: Publish creator via documented anonymous HTML2Server API and verify nine-photo viewer
         run: |
           python3 - <<'PY'
-          import json, urllib.request, subprocess, tempfile, pathlib, time, shutil, os, http.server, threading, functools
-          base='http://127.0.0.1:9515'
-          driver=shutil.which('chromedriver')
-          if not driver: raise RuntimeError('ChromeDriver not installed')
-          tmp=tempfile.mkdtemp()
-          site=tempfile.mkdtemp()
-          for name in ['index.html','video.js']:
-              url='https://raw.githubusercontent.com/fengjaymin-dev/jaym/80a2b27867ccfc95b2af88e2f7fdb47fd6dbf4b6/christmas/'+name
-              with urllib.request.urlopen(url,timeout=20) as response: pathlib.Path(site,name).write_bytes(response.read())
-          server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(http.server.SimpleHTTPRequestHandler,directory=site))
-          threading.Thread(target=server.serve_forever,daemon=True).start()
-          proc=subprocess.Popen([driver,'--port=9515'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-          def call(method,path,data=None):
-              body=None if data is None else json.dumps(data).encode()
-              req=urllib.request.Request(base+path,data=body,method=method,headers={'Content-Type':'application/json'})
-              with urllib.request.urlopen(req,timeout=35) as r: return json.loads(r.read())['value']
-          sid=None
-          try:
-              for _ in range(30):
-                  try: call('GET','/status');break
-                  except Exception: time.sleep(.2)
-              options={'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=420,900','--disable-background-timer-throttling','--disable-renderer-backgrounding'],'prefs':{'download.default_directory':tmp,'download.prompt_for_download':False}}
-              result=call('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':options}}})
-              sid=result['sessionId']
-              def js(script,args=[]): return call('POST','/session/'+sid+'/execute/sync',{'script':script,'args':args})
-              page='http://127.0.0.1:'+str(server.server_port)+'/index.html'
-              call('POST','/session/'+sid+'/url',{'url':page})
-              print('Page:',js('return {title:document.title,button:!!document.getElementById("videoExport"),formats:["video/mp4","video/webm"].map(x=>MediaRecorder.isTypeSupported(x))}'),flush=True)
-              for _ in range(30):
-                  if js('return !!document.getElementById("videoExport")'):break
-                  time.sleep(.3)
-              js('''
-                  photos=Array.from({length:9},(_,i)=>{let c=document.createElement("canvas");c.width=360;c.height=480;let g=c.getContext("2d");g.fillStyle="hsl("+(i*39)+",55%,35%)";g.fillRect(0,0,360,480);g.fillStyle="white";g.font="96px sans-serif";g.fillText(String(i+1),140,250);return c.toDataURL("image/jpeg",.85);});rebuildPhotos();setReady();document.getElementById("videoExport").click();
-              ''')
-              for i in range(120):
-                  result=js('return {status:document.getElementById("videoStatus").textContent,done:!document.getElementById("videoSave").disabled,progress:document.getElementById("videoProgress").value}')
-                  if i%10==0 or result['done']:print(result,flush=True)
-                  if result['done']:break
-                  if '失败' in result['status'] or '不支持' in result['status']:raise RuntimeError(result['status'])
-                  time.sleep(.6)
-              if not result['done']:raise RuntimeError('Video export not completed')
-              js('document.getElementById("videoSave").click()')
-              for _ in range(40):
-                  files=list(pathlib.Path(tmp).glob('Pink-Christmas.*'))
-                  files=[p for p in files if p.suffix in ('.mp4','.webm') and p.stat().st_size>10000]
-                  if files:break
-                  time.sleep(.25)
-              if not files:raise RuntimeError('No recorded video file')
-              file=files[0]
-              print('Recorded file:',file.name,file.stat().st_size,'bytes',flush=True)
-              meta=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_format','-show_streams','-of','json',str(file)]))
-              st=next(s for s in meta['streams'] if s['codec_type']=='video')
-              duration=float(meta['format'].get('duration') or st.get('duration') or 0)
-              print('Video:',st['codec_name'],st['width'],st['height'],'duration',duration,flush=True)
-              if duration<36 or duration>50:raise RuntimeError('Unexpected video duration')
-              print('TEST PASSED: actual video export',flush=True)
-          finally:
-              if sid:
-                  try: call('DELETE','/session/'+sid)
+          import urllib.request as u, urllib.parse, subprocess, json, pathlib, tempfile, time, re, base64
+          root=pathlib.Path(tempfile.mkdtemp())
+          maker=root/'index.html'
+          source='https://raw.githubusercontent.com/fengjaymin-dev/jaym/56c2769531f9856f723210c3c23cde219d7d2fae/christmas/china.html'
+          with u.urlopen(source,timeout=20) as r: maker.write_bytes(r.read())
+          html=maker.read_text()
+          assert 'const MAX_PHOTOS=9' in html and 'id="embeddedPhotos">[]</script>' in html
+          api='https://api.html2server.com/v1/sites'
+          def publish(file,origin=None):
+              headers=root/'headers.txt'
+              cmd=['curl','-sS','--max-time','35','-D',str(headers),'-F','file=@'+str(file)+';type=text/html',api]
+              if origin:cmd[1:1]=['-H','Origin: '+origin]
+              body=subprocess.check_output(cmd).decode()
+              obj=json.loads(body)
+              link=obj.get('url')
+              if not isinstance(link,str): raise RuntimeError('Publish refused; response keys: '+','.join(obj.keys()))
+              url=urllib.parse.urlparse(link)
+              if url.scheme!='https' or not url.hostname.endswith('.html2server.com'):raise RuntimeError('Unexpected public URL')
+              header=headers.read_text().lower()
+              cors=next((l.split(':',1)[1].strip() for l in header.splitlines() if l.startswith('access-control-allow-origin:')),None)
+              return link,cors,obj.get('site',{}).get('expiresAt')
+          def verify(link,marker):
+              for i in range(8):
+                  try:
+                      with u.urlopen(link,timeout=12) as r:
+                          data=r.read().decode()
+                          if marker in data:return data
                   except Exception:pass
-              proc.terminate()
+                  time.sleep(2)
+              raise RuntimeError('Published page did not return expected HTML')
+          link,cors,expires=publish(maker)
+          verify(link,'const H2S_API=')
+          print('CREATOR_URL='+link,flush=True)
+          print('CREATOR_EXPIRES='+str(expires),flush=True)
+          origin='https://'+urllib.parse.urlparse(link).netloc
+          template=json.loads(re.search(r'^const VIEWER_TEMPLATE=(.*);$',html,re.M).group(1))
+          sample='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCoBWj/2Q=='
+          data=['data:image/jpeg;base64,'+sample]*9
+          viewer=root/'test-viewer.html'
+          viewer.write_text(template.replace('id="embeddedPhotos">[]','id="embeddedPhotos">'+json.dumps(data)))
+          viewerlink,cors,_=publish(viewer,origin)
+          print('BROWSER_UPLOAD_CORS='+str(cors),flush=True)
+          result=verify(viewerlink,'const MAX_PHOTOS=9, readonly=true;')
+          embedded=json.loads(re.search(r'id="embeddedPhotos">(.+?)</script>',result,re.S).group(1))
+          assert embedded==data
+          print('VERIFIED: independent page has all nine embedded test photos and original animation',flush=True)
+          print('AUTO_PUBLISH_BROWSER_CORS_OK='+str(cors in ('*',origin)),flush=True)
           PY
