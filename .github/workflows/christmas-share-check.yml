@@ -1,61 +1,102 @@
-name: Check China web sharing capabilities
+name: Verify no-download interactive Christmas sharing
 on:
   push:
     paths:
       - '.github/workflows/christmas-share-check.yml'
 permissions: {}
 jobs:
-  check:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 4
     steps:
-      - name: Inspect published share page and documented public browser storage
+      - name: Publish creator and verify photo code in two fresh browsers
         run: |
           python3 - <<'PY'
-          import json, urllib.request as u, urllib.error, subprocess, time, shutil
+          import json, urllib.request as u, urllib.parse as p, urllib.error, subprocess, time, shutil, re, concurrent.futures
+          api='https://getlivepage.com/api/quick'
+          def post(url,data=None,ctype='application/json'):
+              q=u.Request(url,method='POST',headers={'Content-Type':ctype} if data is not None else {},data=data.encode() if data is not None else None)
+              with u.urlopen(q,timeout=25) as r:return json.loads(r.read())
+          source='https://raw.githubusercontent.com/fengjaymin-dev/jaym/0d0b41223b5f0fe89e433ee5d27d1aa29ad496f3/christmas/china-code.html'
+          with u.urlopen(source,timeout=20) as r: html=r.read().decode()
+          obj=post(api+'?client=skill-livepage-site-launch',html,'text/html')
+          ident=p.urlparse(obj['manage_url']).path.rstrip('/').split('/')[-1]
+          assert re.fullmatch(r'[-A-Za-z0-9_]+',ident)
+          creator=p.urljoin(api,post(api+'/'+p.quote(ident,safe='')+'/share')['share_url'])
+          with u.urlopen(creator,timeout=20) as r:print('PUBLIC_HTTP='+str(r.status),flush=True)
+          print('CREATOR_URL='+creator,flush=True)
+          driver=shutil.which('chromedriver')
+          proc=subprocess.Popen([driver,'--port=9515'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
           base='http://127.0.0.1:9515'
-          proc=subprocess.Popen([shutil.which('chromedriver'),'--port=9515'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
           sid=None
           def req(method,path,data=None):
               q=u.Request(base+path,method=method,headers={'Content-Type':'application/json'},data=None if data is None else json.dumps(data).encode())
-              with u.urlopen(q,timeout=35) as r: return json.loads(r.read())['value']
+              with u.urlopen(q,timeout=40) as r:return json.loads(r.read())['value']
+          def call(method,path,data=None):return req(method,'/session/'+sid+path,data)
+          def js(script,args=[]):return call('POST','/execute/sync',{'script':script,'args':args})
+          def browser():
+              return req('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=420,900']}}}})['sessionId']
+          def load():
+              call('POST','/url',{'url':creator})
+              for _ in range(12):
+                  call('POST','/frame',{'id':None})
+                  if js('return !!document.getElementById("viewCode") && typeof photos!=="undefined"'):return
+                  for i in range(js('return document.querySelectorAll("iframe").length')):
+                      try:
+                          call('POST','/frame',{'id':i})
+                          if js('return !!document.getElementById("viewCode") && typeof photos!=="undefined"'):return
+                      except Exception:pass
+                      call('POST','/frame',{'id':None})
+                  time.sleep(.5)
+              raise RuntimeError('Tree controls not found')
           try:
               for _ in range(30):
-                  try: req('GET','/status');break
-                  except Exception: time.sleep(.2)
-              sid=req('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=420,900']}}}})['sessionId']
-              def call(method,path,data=None):return req(method,'/session/'+sid+path,data)
-              def js(script):return call('POST','/execute/sync',{'script':script,'args':[]})
-              call('POST','/url',{'url':'https://getlivepage.com/s/HSmi9aLQptf1?testprobe=hello#testprobe'})
-              for _ in range(20):
-                  frames=js('return [...document.querySelectorAll("iframe")].map(f=>({sandbox:f.getAttribute("sandbox"),allow:f.getAttribute("allow")}))')
-                  if frames:break
-                  time.sleep(.3)
-              print('FRAMES',frames,flush=True)
-              print('TOP',js('return {title:document.title,search:location.search,hash:location.hash,share:typeof navigator.share}'),flush=True)
-              found=False
-              for i in range(len(frames)):
-                  call('POST','/frame',{'id':i})
-                  info=js('return {origin:location.origin,queryProbe:location.search.includes("testprobe=hello"),hashProbe:location.hash.includes("testprobe"),tree:!!document.querySelector("canvas"),secure:isSecureContext,share:typeof navigator.share,canShare:typeof navigator.canShare,download:"download" in document.createElement("a")}')
-                  print('FRAME',info,flush=True)
-                  if info['tree']:
-                      found=True;break
-                  call('POST','/frame',{'id':None})
-              if not found:raise RuntimeError('No tree frame')
-              result=call('POST','/execute/async',{'script':"""
-                const done=arguments[arguments.length-1];(async()=>{try{
-                  const obj={title:'Christmas connectivity test',expiresIn:'1h',pasties:[{title:'data.json',language:'JSON',code:'{"test":true}'}]};
-                  const r=await fetch('https://paste.myst.rs/api/v2/paste',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj),credentials:'omit',signal:AbortSignal.timeout(10000)});
-                  if(!r.ok)throw Error('POST '+r.status);
-                  const saved=await r.json();
-                  const rd=await fetch('https://paste.myst.rs/api/v2/paste/'+encodeURIComponent(saved._id),{credentials:'omit',signal:AbortSignal.timeout(10000)});
-                  const val=await rd.json();done({post:r.status,get:rd.status,matched:val.pasties?.[0]?.code===obj.pasties[0].code});
-                }catch(e){done({error:e.message})}})();
-              """,'args':[]})
-              print('BROWSER_STORAGE',result,flush=True)
+                  try:req('GET','/status');break
+                  except Exception:time.sleep(.2)
+              sid=browser();load()
+              js('''photos=Array.from({length:9},(_,i)=>{const c=document.createElement("canvas");c.width=240;c.height=320;const g=c.getContext("2d");g.fillStyle="hsl("+(i*39)+",60%,35%)";g.fillRect(0,0,240,320);g.fillStyle="white";g.font="80px sans-serif";g.fillText(String(i+1),90,180);return c.toDataURL("image/jpeg",.8);});rebuildPhotos();setReady();window.confirm=()=>true;document.getElementById("exportBtn").click();''')
+              for _ in range(25):
+                  result=js('return {code:document.getElementById("shareText").value,status:document.getElementById("shareInfo").textContent}')
+                  if result['code'] or '未成功' in result['status']:break
+                  time.sleep(.7)
+              code=result['code']
+              if not code:raise RuntimeError(result['status'])
+              print('PHOTO_UPLOAD_OK code_length='+str(len(code)),flush=True)
+              req('DELETE','/session/'+sid);sid=None
+              sid=browser();load()
+              assert js('return photos.length')==0
+              js('document.getElementById("viewCode").click();document.getElementById("viewInput").value=arguments[0];document.getElementById("viewSubmit").click();',[code])
+              for _ in range(25):
+                  result=js('return {count:photos.length,readonly:readonly,status:document.getElementById("viewStatus").textContent}')
+                  if result['count']==9 or '无法读取' in result['status']:break
+                  time.sleep(.6)
+              assert result['count']==9 and result['readonly'],result
+              js('setReady();setScatter(true)')
+              time.sleep(2)
+              visible=js('return Array.from(document.querySelector("#photos").children).filter(e=>parseFloat(getComputedStyle(e).opacity)>0.5).length')
+              assert visible==9,visible
+              print('FRESH_BROWSER_NINE_PHOTOS_OK',flush=True)
+              js('setScatter(false)')
+              time.sleep(2)
+              hidden=js('return Array.from(document.querySelector("#photos").children).every(e=>parseFloat(getComputedStyle(e).opacity)<0.05)')
+              assert hidden
+              print('SCATTER_AND_GATHER_OK',flush=True)
           finally:
               if sid:
                   try:req('DELETE','/session/'+sid)
                   except Exception:pass
               proc.terminate()
+          # Public measurement service: no personal images, identifiers, or decryption keys.
+          def cn(host,path):
+              try:
+                  body={'type':'http','target':host,'locations':[{'country':'CN'}],'limit':3,'measurementOptions':{'protocol':'HTTPS','request':{'method':'GET','path':path}}}
+                  result=post('https://api.globalping.io/v1/measurements',json.dumps(body))
+                  for _ in range(12):
+                      with u.urlopen('https://api.globalping.io/v1/measurements/'+result['id'],timeout=12) as res: m=json.loads(res.read())
+                      if m.get('status')!='in-progress':break
+                      time.sleep(1)
+                  print('CHINA_PROBE',host,[(x.get('probe',{}).get('country'),x.get('probe',{}).get('city'),x.get('result',{}).get('status'),x.get('result',{}).get('statusCode')) for x in m.get('results',[])],flush=True)
+              except Exception as e:print('CHINA_PROBE_UNAVAILABLE',host,type(e).__name__,str(e)[:160],flush=True)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+              list(ex.map(lambda x:cn(*x),[('getlivepage.com',p.urlparse(creator).path),('paste.myst.rs','/api/v2/data/numPastes')]))
           PY
