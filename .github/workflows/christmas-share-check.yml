@@ -1,77 +1,58 @@
-name: Publish and verify interactive Christmas pages
+name: Check China web sharing capabilities
 on:
   push:
     paths:
       - '.github/workflows/christmas-share-check.yml'
 permissions: {}
 jobs:
-  publish:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 2
     steps:
-      - name: Publish interactive creator and verify synthetic photo recipient
+      - name: Inspect published share page and documented public browser storage
         run: |
           python3 - <<'PY'
-          import urllib.request as u, urllib.parse as p, json, re, time, subprocess, shutil
-          api='https://getlivepage.com/api/quick'
-          source='https://raw.githubusercontent.com/fengjaymin-dev/jaym/64a9cf1163852c7bf19802ab19e05a923f6bebc1/christmas/china.html'
-          with u.urlopen(source,timeout=20) as r: html=r.read().decode()
-          def post(url,body=None):
-              q=u.Request(url,method='POST',headers={'Content-Type':'text/html'} if body is not None else {},data=body.encode() if body is not None else None)
-              with u.urlopen(q,timeout=30) as r:return json.loads(r.read())
-          def publish(body):
-              item=post(api+'?client=skill-livepage-site-launch',body)
-              ident=p.urlparse(item['manage_url']).path.rstrip('/').split('/')[-1]
-              assert re.fullmatch(r'[-A-Za-z0-9_]+',ident)
-              return p.urljoin(api,post(api+'/'+p.quote(ident,safe='')+'/share')['share_url'])
-          creator=publish(html)
-          with u.urlopen(creator,timeout=20) as r:print('CREATOR_HTTP='+str(r.status),flush=True)
-          print('CREATOR_URL='+creator,flush=True)
-          template=json.loads(re.search(r'^const VIEWER_TEMPLATE=(.*);$',html,re.M).group(1))
-          sample='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCoBWj/2Q=='
-          viewer=publish(template.replace('id="embeddedPhotos">[]','id="embeddedPhotos">'+json.dumps(['data:image/jpeg;base64,'+sample]*9)))
-          with u.urlopen(viewer,timeout=20) as r:print('VIEWER_HTTP='+str(r.status),flush=True)
-          driver=shutil.which('chromedriver')
-          if not driver:raise RuntimeError('Browser missing')
-          proc=subprocess.Popen([driver,'--port=9515'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          import json, urllib.request as u, urllib.error, subprocess, time, shutil
+          base='http://127.0.0.1:9515'
+          proc=subprocess.Popen([shutil.which('chromedriver'),'--port=9515'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
           sid=None
           def req(method,path,data=None):
-              q=u.Request('http://127.0.0.1:9515'+path,method=method,headers={'Content-Type':'application/json'},data=None if data is None else json.dumps(data).encode())
-              with u.urlopen(q,timeout=45) as r:return json.loads(r.read())['value']
+              q=u.Request(base+path,method=method,headers={'Content-Type':'application/json'},data=None if data is None else json.dumps(data).encode())
+              with u.urlopen(q,timeout=35) as r: return json.loads(r.read())['value']
           try:
               for _ in range(30):
-                  try:req('GET','/status');break
-                  except Exception:time.sleep(.2)
+                  try: req('GET','/status');break
+                  except Exception: time.sleep(.2)
               sid=req('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=420,900']}}}})['sessionId']
               def call(method,path,data=None):return req(method,'/session/'+sid+path,data)
               def js(script):return call('POST','/execute/sync',{'script':script,'args':[]})
-              def load(link):
-                  call('POST','/url',{'url':link})
-                  for _ in range(12):
-                      call('POST','/frame',{'id':None})
-                      n=js('return document.querySelectorAll("iframe").length')
-                      if js('return !!document.querySelector("canvas") && typeof photos!=="undefined"'):return
-                      for i in range(n):
-                          try:
-                              call('POST','/frame',{'id':i})
-                              if js('return !!document.querySelector("canvas") && typeof photos!=="undefined"'):return
-                          except Exception:pass
-                          call('POST','/frame',{'id':None})
-                      time.sleep(.6)
-                  raise RuntimeError('Tree renderer unavailable')
-              load(creator)
-              js('photos=Array.from({length:9},(_,i)=>{const c=document.createElement("canvas");c.width=100;c.height=100;const g=c.getContext("2d");g.fillStyle="hsl("+(i*40)+",80%,40%)";g.fillRect(0,0,100,100);return c.toDataURL("image/jpeg");});rebuildPhotos();setReady();document.getElementById("exportBtn").click();')
+              call('POST','/url',{'url':'https://getlivepage.com/s/HSmi9aLQptf1?testprobe=hello#testprobe'})
               for _ in range(20):
-                  if js('return !document.getElementById("savePage").disabled'):break
-                  time.sleep(.4)
-              assert js('return !document.getElementById("savePage").disabled')
-              print('EXPORT_NINE_READY=true',flush=True)
-              load(viewer)
-              assert js('return photos.length')==9
-              js('setReady();setScatter(true)')
-              time.sleep(2)
-              assert js('return document.querySelector("#photos").children.length')==9
-              print('RECIPIENT_NINE_PHOTOS=true',flush=True)
+                  frames=js('return [...document.querySelectorAll("iframe")].map(f=>({sandbox:f.getAttribute("sandbox"),allow:f.getAttribute("allow")}))')
+                  if frames:break
+                  time.sleep(.3)
+              print('FRAMES',frames,flush=True)
+              print('TOP',js('return {title:document.title,search:location.search,hash:location.hash,share:typeof navigator.share}'),flush=True)
+              found=False
+              for i in range(len(frames)):
+                  call('POST','/frame',{'id':i})
+                  info=js('return {origin:location.origin,queryProbe:location.search.includes("testprobe=hello"),hashProbe:location.hash.includes("testprobe"),tree:!!document.querySelector("canvas"),secure:isSecureContext,share:typeof navigator.share,canShare:typeof navigator.canShare,download:"download" in document.createElement("a")}')
+                  print('FRAME',info,flush=True)
+                  if info['tree']:
+                      found=True;break
+                  call('POST','/frame',{'id':None})
+              if not found:raise RuntimeError('No tree frame')
+              result=call('POST','/execute/async',{'script':"""
+                const done=arguments[arguments.length-1];(async()=>{try{
+                  const obj={title:'Christmas connectivity test',expiresIn:'1h',pasties:[{title:'data.json',language:'JSON',code:'{"test":true}'}]};
+                  const r=await fetch('https://paste.myst.rs/api/v2/paste',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj),credentials:'omit',signal:AbortSignal.timeout(10000)});
+                  if(!r.ok)throw Error('POST '+r.status);
+                  const saved=await r.json();
+                  const rd=await fetch('https://paste.myst.rs/api/v2/paste/'+encodeURIComponent(saved._id),{credentials:'omit',signal:AbortSignal.timeout(10000)});
+                  const val=await rd.json();done({post:r.status,get:rd.status,matched:val.pasties?.[0]?.code===obj.pasties[0].code});
+                }catch(e){done({error:e.message})}})();
+              """,'args':[]})
+              print('BROWSER_STORAGE',result,flush=True)
           finally:
               if sid:
                   try:req('DELETE','/session/'+sid)
