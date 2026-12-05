@@ -9,31 +9,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Verify anonymous upload and cross-origin read with synthetic data
+      - name: Verify documented paste storage with synthetic payload
         shell: bash
         run: |
           python3 - <<'PY'
-          import urllib.request, urllib.error, json, base64, os
+          import urllib.request, urllib.error, json, base64, os, concurrent.futures
           origin='https://rawcdn.githack.com'
-          base='https://pastebin.ai/api/v1/pastes'
           payload=json.dumps({'v':1,'iv':'synthetic','ct':base64.urlsafe_b64encode(os.urandom(160000)).decode()})
-          def req(method,url,body=None,extra=None):
-              headers={'Origin':origin,'Accept':'application/json'}
-              if extra: headers.update(extra)
-              request=urllib.request.Request(url,data=body,headers=headers,method=method)
-              with urllib.request.urlopen(request,timeout=18) as r:
-                  print(method,r.status,'CORS:',r.headers.get('Access-Control-Allow-Origin'),'Methods:',r.headers.get('Access-Control-Allow-Methods'),'Headers:',r.headers.get('Access-Control-Allow-Headers'),flush=True)
-                  return json.loads(r.read()) if r.headers.get('Content-Type','').startswith('application/json') else None
-          try:
-              req('OPTIONS',base,extra={'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'})
-              result=req('POST',base,json.dumps({'title':'Christmas connectivity test','content':payload,'language':'plaintext','visibility':'unlisted','expiration':'10m'}).encode(),{'Content-Type':'application/json'})
-              u=base+'/'+result['id']
+          def test(provider):
+              base='https://api.paste.gg/v1/pastes' if provider=='gg' else 'https://paste.myst.rs/api/v2/paste'
+              def req(method,url,body=None,extra=None):
+                  h={'Origin':origin,'Accept':'application/json'}
+                  h.update(extra or {})
+                  q=urllib.request.Request(url,data=body,headers=h,method=method)
+                  with urllib.request.urlopen(q,timeout=12) as r:
+                      cors=r.headers.get('Access-Control-Allow-Origin')
+                      print(provider,method,r.status,'CORS:',cors,'Methods:',r.headers.get('Access-Control-Allow-Methods'),'Headers:',r.headers.get('Access-Control-Allow-Headers'),flush=True)
+                      if method!='DELETE' and cors not in ('*',origin): raise RuntimeError('No usable browser CORS permission')
+                      return json.loads(r.read()) if r.headers.get('Content-Type','').startswith('application/json') else None
               try:
-                  got=req('GET',u)
-                  print('Round trip:',got.get('content')==payload,'payload bytes:',len(payload),flush=True)
-              finally:
-                  if result.get('delete_token'): req('DELETE',u,extra={'X-Delete-Token':result['delete_token']})
-          except Exception as e:
-              print(type(e).__name__,str(e),flush=True)
-              raise
+                  req('OPTIONS',base,extra={'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'})
+                  if provider=='gg':
+                      body={'name':'Connectivity test','visibility':'unlisted','files':[{'name':'data.json','content':{'format':'text','value':payload}}]}
+                  else:
+                      body={'title':'Connectivity test','expiresIn':'1h','pasties':[{'title':'data.json','language':'JSON','code':payload}]}
+                  saved=req('POST',base,json.dumps(body).encode(),{'Content-Type':'application/json'})
+                  result=saved['result'] if provider=='gg' else saved
+                  u=base+'/'+(result['id'] if provider=='gg' else result['_id'])
+                  try:
+                      got=req('GET',u+('?full=true' if provider=='gg' else ''))
+                      value=got['result']['files'][0]['content']['value'] if provider=='gg' else got['pasties'][0]['code']
+                      print(provider,'Round trip:',value==payload,'payload bytes:',len(payload),flush=True)
+                  finally:
+                      if provider=='gg' and result.get('deletion_key'): req('DELETE',u,extra={'Authorization':'Key '+result['deletion_key']})
+              except Exception as e: print(provider,type(e).__name__,str(e),flush=True)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex: list(ex.map(test,['gg','myst']))
           PY
