@@ -9,30 +9,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Check documented anonymous storage with synthetic non-personal data
+      - name: Verify anonymous upload and cross-origin read with synthetic data
         shell: bash
         run: |
           python3 - <<'PY'
-          import urllib.request, urllib.error, json
+          import urllib.request, urllib.error, json, base64, os
           origin='https://rawcdn.githack.com'
-          base='https://superjsonblob.com/api/jsonBlob'
-          data={'christmas_connectivity_test':True,'payload':'test'}
+          base='https://pastebin.ai/api/v1/pastes'
+          payload=json.dumps({'v':1,'iv':'synthetic','ct':base64.urlsafe_b64encode(os.urandom(160000)).decode()})
           def req(method,url,body=None,extra=None):
               headers={'Origin':origin,'Accept':'application/json'}
               if extra: headers.update(extra)
-              request=urllib.request.Request(url, data=body, headers=headers, method=method)
+              request=urllib.request.Request(url,data=body,headers=headers,method=method)
+              with urllib.request.urlopen(request,timeout=18) as r:
+                  print(method,r.status,'CORS:',r.headers.get('Access-Control-Allow-Origin'),'Methods:',r.headers.get('Access-Control-Allow-Methods'),'Headers:',r.headers.get('Access-Control-Allow-Headers'),flush=True)
+                  return json.loads(r.read()) if r.headers.get('Content-Type','').startswith('application/json') else None
+          try:
+              req('OPTIONS',base,extra={'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'})
+              result=req('POST',base,json.dumps({'title':'Christmas connectivity test','content':payload,'language':'plaintext','visibility':'unlisted','expiration':'10m'}).encode(),{'Content-Type':'application/json'})
+              u=base+'/'+result['id']
               try:
-                  with urllib.request.urlopen(request,timeout=12) as r:
-                      print(method,r.status,'CORS:',r.headers.get('Access-Control-Allow-Origin'),'Methods:',r.headers.get('Access-Control-Allow-Methods'),'Headers:',r.headers.get('Access-Control-Allow-Headers'),flush=True)
-                      return json.loads(r.read()) if r.headers.get('Content-Type','').startswith('application/json') else None
-              except urllib.error.HTTPError as e:
-                  print(method,e.code,'CORS:',e.headers.get('Access-Control-Allow-Origin'),flush=True)
-              except Exception as e: print(method,type(e).__name__,str(e),flush=True)
-          req('OPTIONS',base,extra={'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'})
-          result=req('POST',base,json.dumps(data).encode(),{'Content-Type':'application/json'})
-          if isinstance(result,dict) and result.get('id'):
-              u=base+'/'+str(result['id'])
-              got=req('GET',u+'?version=1')
-              print('Round trip:',got==data,flush=True)
-              req('DELETE',u)
+                  got=req('GET',u)
+                  print('Round trip:',got.get('content')==payload,'payload bytes:',len(payload),flush=True)
+              finally:
+                  if result.get('delete_token'): req('DELETE',u,extra={'X-Delete-Token':result['delete_token']})
+          except Exception as e:
+              print(type(e).__name__,str(e),flush=True)
+              raise
           PY
