@@ -1,4 +1,4 @@
-name: Christmas photo link end-to-end check
+name: Check EdgeOne public HTML preview service
 on:
   push:
     paths:
@@ -9,45 +9,38 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Test actual sharing functions with nine synthetic JPEGs
+      - name: Read official public deployment tool schema
         shell: bash
         run: |
-          node --input-type=module <<'JS'
-          import {webcrypto, randomBytes} from 'node:crypto';
-          const base='https://rawcdn.githack.com/fengjaymin-dev/jaym/aef1c0971ae5981c23e0744cddc649ad2baf117a/christmas/index.html';
-          let src;
-          try {
-            const res=await fetch(base,{signal:AbortSignal.timeout(15000)});
-            if(!res.ok)throw Error('HTTP '+res.status);
-            src=await res.text();
-            if(!src.includes('async function createCloudShare'))throw Error('unexpected page');
-            console.log('Public page: OK');
-          } catch(e) {
-            console.log('Public page: unavailable in test environment',e.message);
-            const res=await fetch('https://raw.githubusercontent.com/fengjaymin-dev/jaym/aef1c0971ae5981c23e0744cddc649ad2baf117a/christmas/index.html',{signal:AbortSignal.timeout(15000)});
-            if(!res.ok)throw Error('source HTTP '+res.status);
-            src=await res.text();
-          }
-          const begin=src.indexOf('const MAX_PHOTOS=9'), end=src.indexOf('let embedded=[];',begin);
-          if(begin<0||end<begin)throw Error('share functions missing');
-          const helpers=src.slice(begin,end);
-          new Function(src.match(/<script>\n([\s\S]*?)<\/script>/)[1]);
-          const sample=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCoBWj/2Q==','base64');
-          const list=Array.from({length:9},()=>{const bytes=randomBytes(12000), marker=Buffer.alloc(4);marker[0]=255;marker[1]=254;marker.writeUInt16BE(bytes.length+2,2);return 'data:image/jpeg;base64,'+Buffer.concat([sample.subarray(0,2),marker,bytes,sample.subarray(2)]).toString('base64');});
-          const checkedFetch=async(url,opts={})=>{
-            const headers=new Headers(opts.headers);headers.set('Origin','https://rawcdn.githack.com');
-            if(opts.method==='POST'){
-              const pre=await fetch(url,{method:'OPTIONS',headers:{Origin:'https://rawcdn.githack.com','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'},signal:AbortSignal.timeout(12000)});
-              if(!pre.ok||!['*','https://rawcdn.githack.com'].includes(pre.headers.get('access-control-allow-origin')))throw Error('preflight failed');
-              const obj=JSON.parse(opts.body);obj.expiresIn='1h';opts={...opts,body:JSON.stringify(obj)};
-            }
-            const res=await fetch(url,{...opts,headers});
-            if(!['*','https://rawcdn.githack.com'].includes(res.headers.get('access-control-allow-origin')))throw Error('CORS failed');
-            console.log(opts.method||'GET',res.status);
-            return res;
-          };
-          const test=new Function('fetch','crypto','location','list','return (async()=>{'+helpers+'\nconst url=await createCloudShare(list);const recovered=await fetchCloudShare(new URL(url).hash);if(JSON.stringify(list)!==JSON.stringify(recovered))throw Error("Photo mismatch");return {count:recovered.length,length:url.length,encrypted:true};})()');
-          const result=await test(checkedFetch,webcrypto,{href:base},list);
-          if(result.count!==9||result.length>220)throw Error('Unexpected result');
-          console.log('TEST PASSED',JSON.stringify(result));
-          JS
+          python3 - <<'PY'
+          import urllib.request, urllib.error, json
+          url='https://mcp-on-edge.edgeone.site/mcp-server'
+          sid=None
+          protocol='2025-03-26'
+          def call(method,params=None,id=None):
+              global sid,protocol
+              msg={'jsonrpc':'2.0','method':method}
+              if params is not None: msg['params']=params
+              if id is not None: msg['id']=id
+              h={'Content-Type':'application/json','Accept':'application/json, text/event-stream','MCP-Protocol-Version':protocol}
+              if sid: h['Mcp-Session-Id']=sid
+              req=urllib.request.Request(url,data=json.dumps(msg).encode(),headers=h,method='POST')
+              with urllib.request.urlopen(req,timeout=20) as res:
+                  sid=res.headers.get('Mcp-Session-Id') or sid
+                  print(method,res.status,flush=True)
+                  if id is None: return {}
+                  if 'text/event-stream' in res.headers.get('Content-Type',''):
+                      for line in res:
+                          if line.startswith(b'data:'):
+                              obj=json.loads(line[5:].strip())
+                              if obj.get('id')==id: return obj
+                  return json.loads(res.read())
+          try:
+              init=call('initialize',{'protocolVersion':protocol,'capabilities':{},'clientInfo':{'name':'christmas-preview','version':'1.0'}},1)
+              print('Initialize:',json.dumps(init,ensure_ascii=False),flush=True)
+              if 'result' not in init: raise RuntimeError('Initialize failed')
+              protocol=init['result'].get('protocolVersion',protocol)
+              call('notifications/initialized')
+              print('Tools:',json.dumps(call('tools/list',{},2),ensure_ascii=False),flush=True)
+          except Exception as e: print(type(e).__name__,str(e),flush=True);raise
+          PY
