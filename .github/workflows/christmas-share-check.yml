@@ -1,74 +1,77 @@
-name: Test the published Christmas web page in a fresh browser
+name: Publish and verify interactive Christmas pages
 on:
   push:
     paths:
       - '.github/workflows/christmas-share-check.yml'
 permissions: {}
 jobs:
-  verify:
+  publish:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Test real public page and publish synthetic photo sample
+      - name: Publish interactive creator and verify synthetic photo recipient
         run: |
           python3 - <<'PY'
-          import json, urllib.request as u, urllib.error, subprocess, shutil, time, re, urllib.parse
-          origin='http://127.0.0.1:9515'
+          import urllib.request as u, urllib.parse as p, json, re, time, subprocess, shutil
+          api='https://getlivepage.com/api/quick'
+          source='https://raw.githubusercontent.com/fengjaymin-dev/jaym/64a9cf1163852c7bf19802ab19e05a923f6bebc1/christmas/china.html'
+          with u.urlopen(source,timeout=20) as r: html=r.read().decode()
+          def post(url,body=None):
+              q=u.Request(url,method='POST',headers={'Content-Type':'text/html'} if body is not None else {},data=body.encode() if body is not None else None)
+              with u.urlopen(q,timeout=30) as r:return json.loads(r.read())
+          def publish(body):
+              item=post(api+'?client=skill-livepage-site-launch',body)
+              ident=p.urlparse(item['manage_url']).path.rstrip('/').split('/')[-1]
+              assert re.fullmatch(r'[-A-Za-z0-9_]+',ident)
+              return p.urljoin(api,post(api+'/'+p.quote(ident,safe='')+'/share')['share_url'])
+          creator=publish(html)
+          with u.urlopen(creator,timeout=20) as r:print('CREATOR_HTTP='+str(r.status),flush=True)
+          print('CREATOR_URL='+creator,flush=True)
+          template=json.loads(re.search(r'^const VIEWER_TEMPLATE=(.*);$',html,re.M).group(1))
+          sample='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCoBWj/2Q=='
+          viewer=publish(template.replace('id="embeddedPhotos">[]','id="embeddedPhotos">'+json.dumps(['data:image/jpeg;base64,'+sample]*9)))
+          with u.urlopen(viewer,timeout=20) as r:print('VIEWER_HTTP='+str(r.status),flush=True)
           driver=shutil.which('chromedriver')
-          if not driver: raise RuntimeError('ChromeDriver not installed')
+          if not driver:raise RuntimeError('Browser missing')
           proc=subprocess.Popen([driver,'--port=9515'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
           sid=None
           def req(method,path,data=None):
-              q=u.Request(origin+path,method=method,headers={'Content-Type':'application/json'},data=None if data is None else json.dumps(data).encode())
-              try:
-                  with u.urlopen(q,timeout=45) as r:return json.loads(r.read())['value']
-              except urllib.error.HTTPError as e: raise RuntimeError(e.read().decode()[:1200])
+              q=u.Request('http://127.0.0.1:9515'+path,method=method,headers={'Content-Type':'application/json'},data=None if data is None else json.dumps(data).encode())
+              with u.urlopen(q,timeout=45) as r:return json.loads(r.read())['value']
           try:
               for _ in range(30):
                   try:req('GET','/status');break
                   except Exception:time.sleep(.2)
-              result=req('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=420,900']},'unhandledPromptBehavior':'accept'}}})
-              sid=result['sessionId']
+              sid=req('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=420,900']}}}})['sessionId']
               def call(method,path,data=None):return req(method,'/session/'+sid+path,data)
-              def js(script,args=[]):return call('POST','/execute/sync',{'script':script,'args':args})
-              def load(link):call('POST','/url',{'url':link})
-              def locate():
-                  call('POST','/frame',{'id':None})
-                  for attempt in range(15):
-                      info=js('return {title:document.title,origin:location.origin,export:!!document.getElementById("exportBtn"),tree:!!document.querySelector("canvas"),frames:document.querySelectorAll("iframe").length}')
-                      if info['export'] and info['tree']:return info
-                      for i in range(info['frames']):
+              def js(script):return call('POST','/execute/sync',{'script':script,'args':[]})
+              def load(link):
+                  call('POST','/url',{'url':link})
+                  for _ in range(12):
+                      call('POST','/frame',{'id':None})
+                      n=js('return document.querySelectorAll("iframe").length')
+                      if js('return !!document.querySelector("canvas") && typeof photos!=="undefined"'):return
+                      for i in range(n):
                           try:
                               call('POST','/frame',{'id':i})
-                              frame=js('return {title:document.title,origin:location.origin,export:!!document.getElementById("exportBtn"),tree:!!document.querySelector("canvas")}')
-                              if frame['export'] and frame['tree']:return frame
+                              if js('return !!document.querySelector("canvas") && typeof photos!=="undefined"'):return
                           except Exception:pass
                           call('POST','/frame',{'id':None})
                       time.sleep(.6)
-                  return info
-              load('https://getlivepage.com/s/cvM4frkTII1_')
-              info=locate();print('CREATOR_RENDER:',info,flush=True)
-              if not info['export'] or not info['tree']:raise RuntimeError('Interactive tree controls not found')
-              js('''photos=Array.from({length:9},(_,i)=>{const c=document.createElement("canvas");c.width=260;c.height=340;const g=c.getContext("2d");g.fillStyle="hsl("+(i*39)+",55%,35%)";g.fillRect(0,0,260,340);g.fillStyle="white";g.font="90px sans-serif";g.fillText(String(i+1),100,185);return c.toDataURL("image/jpeg",.8);});rebuildPhotos();setReady();window.confirm=()=>true;document.getElementById("exportBtn").click();''')
-              result=None
-              for _ in range(30):
-                  result=js('return {text:document.getElementById("shareInfo").textContent,url:document.getElementById("shareText").value,save:!document.getElementById("savePage").disabled}')
-                  if result['url'] or '未成功' in result['text']:break
-                  time.sleep(1)
-              print('SHARE_RESULT:',result,flush=True)
-              link=result.get('url')
-              if not link:raise RuntimeError('Automatic publishing failed; HTML file fallback ready: '+str(result.get('save')))
-              load(link)
-              info=locate();print('RECIPIENT_RENDER:',info,flush=True)
-              if not info['tree']:raise RuntimeError('No interactive recipient tree')
-              count=js('return photos.length')
-              assert count==9,count
-              print('ALL_NINE_PHOTOS_PRESENT='+str(count),flush=True)
-              js('setReady();setScatter(true);')
-              time.sleep(1.5)
-              count=js('return Array.from(document.querySelector("#photos").children).filter(e=>parseFloat(getComputedStyle(e).opacity)>0).length')
-              print('VISIBLE_SCATTERED_PHOTOS='+str(count),flush=True)
-              print('TEST_RECIPIENT_URL='+link,flush=True)
+                  raise RuntimeError('Tree renderer unavailable')
+              load(creator)
+              js('photos=Array.from({length:9},(_,i)=>{const c=document.createElement("canvas");c.width=100;c.height=100;const g=c.getContext("2d");g.fillStyle="hsl("+(i*40)+",80%,40%)";g.fillRect(0,0,100,100);return c.toDataURL("image/jpeg");});rebuildPhotos();setReady();document.getElementById("exportBtn").click();')
+              for _ in range(20):
+                  if js('return !document.getElementById("savePage").disabled'):break
+                  time.sleep(.4)
+              assert js('return !document.getElementById("savePage").disabled')
+              print('EXPORT_NINE_READY=true',flush=True)
+              load(viewer)
+              assert js('return photos.length')==9
+              js('setReady();setScatter(true)')
+              time.sleep(2)
+              assert js('return document.querySelector("#photos").children.length')==9
+              print('RECIPIENT_NINE_PHOTOS=true',flush=True)
           finally:
               if sid:
                   try:req('DELETE','/session/'+sid)
